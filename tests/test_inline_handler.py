@@ -24,6 +24,7 @@ from bot.handlers.inline import (
 )
 from bot.services.cache_service import cache_service
 from bot.services.downloader import MediaInfo, MediaType, Platform
+from bot.services.user_settings_service import user_settings_service
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +32,9 @@ def isolate_cache_db(tmp_path: Path, monkeypatch):
     test_db = tmp_path / "test_inline_cache.db"
     monkeypatch.setattr(cache_service, "db_path", test_db)
     cache_service._init_db()
+    test_settings_db = tmp_path / "test_inline_user_settings.db"
+    monkeypatch.setattr(user_settings_service, "db_path", test_settings_db)
+    user_settings_service._init_db()
 
 
 @pytest.fixture
@@ -357,4 +361,95 @@ async def test_process_inline_download_fast_cache_photo(mock_bot, test_user, mon
     mock_bot.edit_message_media.assert_called_once()
     call_kwargs = mock_bot.edit_message_media.call_args.kwargs
     assert call_kwargs["media"].media == photo_file_id
+    assert call_kwargs["media"].caption is None
+
+
+@pytest.mark.asyncio
+async def test_inline_query_cached_caption_respects_user_setting(mock_bot, test_user):
+    test_url = "https://www.tiktok.com/@creator/video/1122334455"
+    await cache_service.save_cached(
+        url=test_url,
+        file_id="VID_FILE_ID",
+        platform="TikTok",
+        media_type="video",
+        title="Caption Test Video",
+        caption="<b>Cached Caption</b>",
+    )
+
+    query = MagicMock(spec=InlineQuery)
+    query.query = test_url
+    query.from_user = test_user
+    query.answer = AsyncMock()
+
+    # Default: inline_no_caption=True -> no caption
+    await handle_inline_query(query, mock_bot)
+    res_default = query.answer.call_args.kwargs["results"][0]
+    assert isinstance(res_default, InlineQueryResultCachedVideo)
+    assert res_default.caption is None
+
+    # Disabled: inline_no_caption=False -> caption is restored
+    await user_settings_service.set_inline_no_caption(test_user.id, False)
+    query.answer.reset_mock()
+    await handle_inline_query(query, mock_bot)
+    res_with_cap = query.answer.call_args.kwargs["results"][0]
+    assert isinstance(res_with_cap, InlineQueryResultCachedVideo)
+    assert res_with_cap.caption == "<b>Cached Caption</b>"
+    assert res_with_cap.parse_mode == "HTML"
+
+
+@pytest.mark.asyncio
+async def test_process_inline_download_fresh_video_caption_toggle(mock_bot, test_user, tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(settings, "dump_channel_id", -1001999888777)
+    test_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    video_file = tmp_path / "video.mp4"
+    video_file.write_bytes(b"fake video data")
+
+    fake_media = MediaInfo(
+        url=test_url,
+        platform=Platform.YOUTUBE,
+        media_type=MediaType.VIDEO,
+        title="Fresh Video",
+        duration=12,
+        uploader="Tester",
+        is_playlist=False,
+        playlist_count=0,
+        file_path=video_file,
+        file_size=15,
+    )
+
+    dump_msg = MagicMock(spec=Message)
+    dump_video = MagicMock(spec=Video)
+    dump_video.file_id = "FRESH_VIDEO_FILE_ID"
+    dump_video.file_unique_id = "FRESH_UID"
+    dump_msg.video = dump_video
+    mock_bot.send_video.return_value = dump_msg
+
+    # Default (no_caption=True): edit_message_media has caption=None, but dump channel & cache keep full caption
+    with patch("bot.services.downloader.downloader_service.download_media", AsyncMock(return_value=fake_media)):
+        await process_inline_download(
+            bot=mock_bot,
+            inline_message_id="inline_fresh_1",
+            url=test_url,
+            audio_only=False,
+            user_id=test_user.id,
+        )
+
+    assert mock_bot.send_video.call_args.kwargs["caption"] is not None
+    assert mock_bot.edit_message_media.call_args.kwargs["media"].caption is None
+    cached = await cache_service.get_cached(test_url, media_type="video")
+    assert cached is not None
+    assert cached.caption is not None
+
+    # Now disable no_caption and test cache hit delivery
+    await user_settings_service.set_inline_no_caption(test_user.id, False)
+    mock_bot.edit_message_media.reset_mock()
+    await process_inline_download(
+        bot=mock_bot,
+        inline_message_id="inline_fresh_2",
+        url=test_url,
+        audio_only=False,
+        user_id=test_user.id,
+    )
+    assert mock_bot.edit_message_media.call_args.kwargs["media"].caption == cached.caption
+
 

@@ -11,6 +11,7 @@ from aiogram.filters import Command, CommandStart
 from bot.config import settings
 from bot.keyboards.inline import (
     get_admin_keyboard,
+    get_settings_keyboard,
     get_start_keyboard,
     get_stats_keyboard,
 )
@@ -20,6 +21,7 @@ from bot.services.cookie_utils import (
 )
 from bot.services.queue_manager import queue_manager
 from bot.services.stats_service import stats_service
+from bot.services.user_settings_service import user_settings_service
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +43,8 @@ def get_help_text(is_admin: bool = False) -> str:
         "<b>Команды бота:</b>\n"
         "/start — Главное меню\n"
         "/help — Справка и возможности\n"
-        "/circle — Создать Telegram-кружок из видео или ссылки"
+        "/circle — Создать Telegram-кружок из видео или ссылки\n"
+        "/settings — Настройки бота"
         f"{admin_line}"
     )
 
@@ -405,4 +408,51 @@ async def handle_admin_callback(callback: types.CallbackQuery):
                 await callback.answer()
     else:
         await callback.answer()
+
+
+def get_settings_text(inline_no_caption: bool) -> str:
+    status_line = (
+        "<b>Включено ✅</b> — медиа через inline отправляются без подписи о контенте."
+        if inline_no_caption
+        else "<b>Выключено ❌</b> — медиа через inline отправляются с текстом о контенте."
+    )
+    return (
+        "⚙️ <b>Настройки бота:</b>\n\n"
+        f"• <b>Без текста в inline:</b> {status_line}\n\n"
+        "<i>Нажмите на кнопку ниже, чтобы изменить настройку.</i>"
+    )
+
+
+@router.message(Command("settings"))
+async def cmd_settings(message: types.Message):
+    if not message.from_user:
+        return
+    inline_no_caption = await user_settings_service.is_inline_no_caption(message.from_user.id)
+    await message.answer(
+        get_settings_text(inline_no_caption),
+        reply_markup=get_settings_keyboard(inline_no_caption),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "settings:toggle:inline_no_caption")
+async def handle_toggle_inline_no_caption(callback: types.CallbackQuery):
+    if not callback.from_user:
+        await callback.answer()
+        return
+
+    new_state = await user_settings_service.toggle_inline_no_caption(callback.from_user.id)
+    text = get_settings_text(new_state)
+    kb = get_settings_keyboard(new_state)
+
+    if isinstance(callback.message, types.Message):
+        try:
+            await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+        except TelegramBadRequest as e:
+            if "message is not modified" not in str(e).lower():
+                logger.warning(f"Failed to edit settings message: {e}")
+
+    toast = "Без текста в inline: Вкл ✅" if new_state else "Без текста в inline: Выкл ❌"
+    await callback.answer(toast)
+
 

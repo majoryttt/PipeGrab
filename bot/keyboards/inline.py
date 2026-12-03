@@ -169,3 +169,23 @@ def get_admin_keyboard(active_tab: str = "stats", active_period: str = "day") ->
 
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
+
+def get_settings_keyboard(inline_no_caption: bool) -> InlineKeyboardMarkup:
+    """Inline keyboard for the /settings menu."""
+    toggle_label = (
+        "🙈 Без текста в inline: Вкл ✅"
+        if inline_no_caption
+        else "📝 Без текста в inline: Выкл ❌"
+    )
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=toggle_label,
+                    callback_data="settings:toggle:inline_no_caption",
+                )
+            ]
+        ]
+    )
+
+

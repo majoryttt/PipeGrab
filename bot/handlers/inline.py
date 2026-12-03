@@ -36,6 +36,7 @@ from bot.services.downloader import (
 )
 from bot.services.queue_manager import queue_manager
 from bot.services.stats_service import stats_service
+from bot.services.user_settings_service import user_settings_service
 
 logger = logging.getLogger(__name__)
 
@@ -163,14 +164,17 @@ async def handle_inline_query(inline_query: InlineQuery, bot: Bot):
     cached_audio = await cache_service.get_cached(url, media_type="audio")
     cached_photo = await cache_service.get_cached(url, media_type="photo")
 
+    no_caption = await user_settings_service.is_inline_no_caption(inline_query.from_user.id)
     results: list[InlineQueryResultUnion] = []
 
     if cached_video:
-        cap = cached_video.caption or build_safe_caption(
-            title=cached_video.title,
-            url=url,
-            platform_name=cached_video.platform,
-            prefix="🎬"
+        cap = None if no_caption else (
+            cached_video.caption or build_safe_caption(
+                title=cached_video.title,
+                url=url,
+                platform_name=cached_video.platform,
+                prefix="🎬"
+            )
         )
         results.append(
             InlineQueryResultCachedVideo(
@@ -179,32 +183,36 @@ async def handle_inline_query(inline_query: InlineQuery, bot: Bot):
                 title=f"🎬 {truncate_text(cached_video.title, 60)}",
                 description=f"Готово к отправке ({cached_video.platform})",
                 caption=cap,
-                parse_mode="HTML",
+                parse_mode=None if no_caption else "HTML",
             )
         )
 
     if cached_audio:
-        a_cap = cached_audio.caption or build_safe_caption(
-            title=cached_audio.title,
-            url=url,
-            platform_name=cached_audio.platform,
-            prefix="🎵"
+        a_cap = None if no_caption else (
+            cached_audio.caption or build_safe_caption(
+                title=cached_audio.title,
+                url=url,
+                platform_name=cached_audio.platform,
+                prefix="🎵"
+            )
         )
         results.append(
             InlineQueryResultCachedAudio(
                 id=f"ca_{cached_audio.url_hash[:10]}",
                 audio_file_id=cached_audio.file_id,
                 caption=a_cap,
-                parse_mode="HTML",
+                parse_mode=None if no_caption else "HTML",
             )
         )
 
     if cached_photo and not cached_video:
-        p_cap = cached_photo.caption or build_safe_caption(
-            title=cached_photo.title,
-            url=url,
-            platform_name=cached_photo.platform,
-            prefix="📸"
+        p_cap = None if no_caption else (
+            cached_photo.caption or build_safe_caption(
+                title=cached_photo.title,
+                url=url,
+                platform_name=cached_photo.platform,
+                prefix="📸"
+            )
         )
         results.append(
             InlineQueryResultCachedPhoto(
@@ -213,7 +221,7 @@ async def handle_inline_query(inline_query: InlineQuery, bot: Bot):
                 title=f"📸 {truncate_text(cached_photo.title, 60)}",
                 description=f"Фото ({cached_photo.platform})",
                 caption=p_cap,
-                parse_mode="HTML",
+                parse_mode=None if no_caption else "HTML",
             )
         )
 
@@ -395,6 +403,8 @@ async def process_inline_download(
     if not dump_channel_id:
         return
 
+    no_caption = await user_settings_service.is_inline_no_caption(user_id)
+
     # 1. Fast check cache again in case another concurrent task resolved it
     cached = None
     if audio_only:
@@ -406,21 +416,27 @@ async def process_inline_download(
 
     if cached:
         try:
+            cached_caption = None if no_caption else cached.caption
+            cached_parse_mode = None if no_caption else "HTML"
             media_input: InputMediaAudio | InputMediaVideo | InputMediaPhoto
             if cached.media_type == "audio":
-                media_input = InputMediaAudio(media=cached.file_id, caption=cached.caption, parse_mode="HTML")
+                media_input = InputMediaAudio(
+                    media=cached.file_id,
+                    caption=cached_caption,
+                    parse_mode=cached_parse_mode,
+                )
             elif cached.media_type == "photo":
                 media_input = InputMediaPhoto(
                     media=cached.file_id,
-                    caption=cached.caption,
-                    parse_mode="HTML",
+                    caption=cached_caption,
+                    parse_mode=cached_parse_mode,
                     has_spoiler=getattr(cached, "has_spoiler", False),
                 )
             else:
                 media_input = InputMediaVideo(
                     media=cached.file_id,
-                    caption=cached.caption,
-                    parse_mode="HTML",
+                    caption=cached_caption,
+                    parse_mode=cached_parse_mode,
                     supports_streaming=True,
                     has_spoiler=getattr(cached, "has_spoiler", False),
                 )
@@ -496,6 +512,8 @@ async def process_inline_download(
                 platform_name=platform_title,
                 prefix="🎵" if (audio_only or media.media_type == MediaType.AUDIO) else "🎬"
             )
+            edit_caption = None if no_caption else caption
+            edit_parse_mode = None if no_caption else "HTML"
 
             file_id: str | None = None
             file_unique_id: str | None = None
@@ -515,7 +533,11 @@ async def process_inline_download(
                 if dump_msg.audio:
                     file_id = dump_msg.audio.file_id
                     file_unique_id = dump_msg.audio.file_unique_id
-                    edit_media = InputMediaAudio(media=file_id, caption=caption, parse_mode="HTML")
+                    edit_media = InputMediaAudio(
+                        media=file_id,
+                        caption=edit_caption,
+                        parse_mode=edit_parse_mode,
+                    )
             elif media.media_type == MediaType.PHOTO:
                 dump_msg = await bot.send_photo(
                     chat_id=dump_channel_id,
@@ -529,8 +551,8 @@ async def process_inline_download(
                     file_unique_id = dump_msg.photo[-1].file_unique_id
                     edit_media = InputMediaPhoto(
                         media=file_id,
-                        caption=caption,
-                        parse_mode="HTML",
+                        caption=edit_caption,
+                        parse_mode=edit_parse_mode,
                         has_spoiler=media.has_spoiler,
                     )
             elif media.media_type == MediaType.ALBUM:
@@ -554,8 +576,8 @@ async def process_inline_download(
                         file_unique_id = dump_msg.video.file_unique_id
                         edit_media = InputMediaVideo(
                             media=file_id,
-                            caption=caption,
-                            parse_mode="HTML",
+                            caption=edit_caption,
+                            parse_mode=edit_parse_mode,
                             supports_streaming=True,
                             has_spoiler=media.has_spoiler,
                         )
@@ -572,8 +594,8 @@ async def process_inline_download(
                         file_unique_id = dump_msg.photo[-1].file_unique_id
                         edit_media = InputMediaPhoto(
                             media=file_id,
-                            caption=caption,
-                            parse_mode="HTML",
+                            caption=edit_caption,
+                            parse_mode=edit_parse_mode,
                             has_spoiler=media.has_spoiler,
                         )
             else:  # VIDEO
@@ -595,8 +617,8 @@ async def process_inline_download(
                     file_unique_id = dump_msg.video.file_unique_id
                     edit_media = InputMediaVideo(
                         media=file_id,
-                        caption=caption,
-                        parse_mode="HTML",
+                        caption=edit_caption,
+                        parse_mode=edit_parse_mode,
                         supports_streaming=True,
                         has_spoiler=media.has_spoiler,
                     )
@@ -653,7 +675,7 @@ async def process_inline_download(
             except TelegramBadRequest as t_err:
                 # If HTML parse error occurred, retry without markup
                 if "can't parse entities" in str(t_err).lower():
-                    plain_caption = f"{truncate_text(media.title, 800)}\n{url}"
+                    plain_caption = None if no_caption else f"{truncate_text(media.title, 800)}\n{url}"
                     if isinstance(edit_media, InputMediaVideo):
                         edit_media = InputMediaVideo(media=file_id, caption=plain_caption, supports_streaming=True)
                     elif isinstance(edit_media, InputMediaAudio):

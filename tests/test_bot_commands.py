@@ -16,7 +16,7 @@ async def test_set_bot_commands_success():
     commands = args[0]
 
     command_names = [cmd.command for cmd in commands]
-    assert command_names == ["start", "help", "circle"]
+    assert command_names == ["start", "help", "circle", "settings"]
 
 
 @pytest.mark.asyncio

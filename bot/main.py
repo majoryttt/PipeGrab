@@ -61,6 +61,7 @@ async def set_bot_commands(bot: Bot):
         BotCommand(command="start", description="Главное меню"),
         BotCommand(command="help", description="Справка и возможности"),
         BotCommand(command="circle", description="Превратить видео в кружок"),
+        BotCommand(command="settings", description="Настройки бота"),
     ]
     try:
         await bot.set_my_commands(commands, scope=BotCommandScopeDefault())

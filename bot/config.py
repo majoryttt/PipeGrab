@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     downloads_dir: Path = Path("downloads")
     stats_db_path: Path = Path("data/stats.db")
     cache_db_path: Path = Path("data/cache.db")
+    user_settings_db_path: Path = Path("data/user_settings.db")
     dump_channel_id: int | str | None = None
     inline_cache_time: int = 300
     delete_source_message: bool = True
@@ -53,4 +54,5 @@ settings.downloads_dir.mkdir(parents=True, exist_ok=True)
 settings.cookies_file.parent.mkdir(parents=True, exist_ok=True)
 settings.stats_db_path.parent.mkdir(parents=True, exist_ok=True)
 settings.cache_db_path.parent.mkdir(parents=True, exist_ok=True)
+settings.user_settings_db_path.parent.mkdir(parents=True, exist_ok=True)
 
