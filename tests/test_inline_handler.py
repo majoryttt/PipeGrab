@@ -383,16 +383,22 @@ async def test_inline_query_cached_caption_respects_user_setting(mock_bot, test_
 
     # Default: inline_no_caption=True -> no caption
     await handle_inline_query(query, mock_bot)
+    assert query.answer.call_args.kwargs["cache_time"] == 0
+    assert query.answer.call_args.kwargs["is_personal"] is True
     res_default = query.answer.call_args.kwargs["results"][0]
     assert isinstance(res_default, InlineQueryResultCachedVideo)
+    assert res_default.id.startswith("cv_nc_")
     assert res_default.caption is None
 
     # Disabled: inline_no_caption=False -> caption is restored
     await user_settings_service.set_inline_no_caption(test_user.id, False)
     query.answer.reset_mock()
     await handle_inline_query(query, mock_bot)
+    assert query.answer.call_args.kwargs["cache_time"] == 0
+    assert query.answer.call_args.kwargs["is_personal"] is True
     res_with_cap = query.answer.call_args.kwargs["results"][0]
     assert isinstance(res_with_cap, InlineQueryResultCachedVideo)
+    assert res_with_cap.id.startswith("cv_c_")
     assert res_with_cap.caption == "<b>Cached Caption</b>"
     assert res_with_cap.parse_mode == "HTML"
 

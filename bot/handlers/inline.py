@@ -165,6 +165,7 @@ async def handle_inline_query(inline_query: InlineQuery, bot: Bot):
     cached_photo = await cache_service.get_cached(url, media_type="photo")
 
     no_caption = await user_settings_service.is_inline_no_caption(inline_query.from_user.id)
+    cap_tag = "nc" if no_caption else "c"
     results: list[InlineQueryResultUnion] = []
 
     if cached_video:
@@ -178,7 +179,7 @@ async def handle_inline_query(inline_query: InlineQuery, bot: Bot):
         )
         results.append(
             InlineQueryResultCachedVideo(
-                id=f"cv_{cached_video.url_hash[:10]}",
+                id=f"cv_{cap_tag}_{cached_video.url_hash[:10]}",
                 video_file_id=cached_video.file_id,
                 title=f"🎬 {truncate_text(cached_video.title, 60)}",
                 description=f"Готово к отправке ({cached_video.platform})",
@@ -198,7 +199,7 @@ async def handle_inline_query(inline_query: InlineQuery, bot: Bot):
         )
         results.append(
             InlineQueryResultCachedAudio(
-                id=f"ca_{cached_audio.url_hash[:10]}",
+                id=f"ca_{cap_tag}_{cached_audio.url_hash[:10]}",
                 audio_file_id=cached_audio.file_id,
                 caption=a_cap,
                 parse_mode=None if no_caption else "HTML",
@@ -216,7 +217,7 @@ async def handle_inline_query(inline_query: InlineQuery, bot: Bot):
         )
         results.append(
             InlineQueryResultCachedPhoto(
-                id=f"cp_{cached_photo.url_hash[:10]}",
+                id=f"cp_{cap_tag}_{cached_photo.url_hash[:10]}",
                 photo_file_id=cached_photo.file_id,
                 title=f"📸 {truncate_text(cached_photo.title, 60)}",
                 description=f"Фото ({cached_photo.platform})",
@@ -226,7 +227,7 @@ async def handle_inline_query(inline_query: InlineQuery, bot: Bot):
         )
 
     if results:
-        await inline_query.answer(results=results, cache_time=settings.inline_cache_time, is_personal=True)
+        await inline_query.answer(results=results, cache_time=0, is_personal=True)
         return
 
     # 4. Link not in cache -> quick metadata probe (up to 2.5s)
