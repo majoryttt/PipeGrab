@@ -158,6 +158,27 @@ docker compose up -d --build
 
 ---
 
+## aiogram startup and memory
+
+When started with `python -m bot.main`, PipeGrab prepares all Telegram methods
+and the bot's common models up front. Other types build their schemas on demand.
+During aiogram import, a temporary override of `BaseModel.model_rebuild` preserves
+the namespace for forward references. The original method is restored before
+polling. This depends on Pydantic internals, so only tested version pairs listed
+in `bot/aiogram_startup.py` enable it. Set `PIPEGRAB_DEFER_MODELS=0` in the
+process environment to use normal startup (Compose loads it from `.env`).
+
+Run these offline Linux benchmarks in separate processes to compare RSS and CPU time.
+
+```bash
+.venv/bin/python -m benchmarks.aiogram_startup
+.venv/bin/python -m benchmarks.aiogram_startup --defer
+```
+
+The benchmark measures startup, then parses updates and builds SendVideo requests
+for 10,000 cycles. On untested versions the bot starts normally and the benchmark
+rejects `--defer`.
+
 ## ⚡ Sending Large Files up to 2 GB (Local Bot API)
 
 The standard Telegram Bot API restricts bot uploads to 50 MB.

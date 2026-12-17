@@ -1,11 +1,11 @@
 import asyncio
 import logging
 import shutil
-import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
 from bot.config import settings
+from bot.services.database import database_connection
 from bot.services.queue_manager import queue_manager
 
 logger = logging.getLogger(__name__)
@@ -54,7 +54,7 @@ class StatsService:
     def _init_db(self) -> None:
         """Initialize SQLite tables and indexes."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.db_path) as conn:
+        with database_connection(self.db_path) as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS download_events (
@@ -70,7 +70,6 @@ class StatsService:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_download_events_created_at ON download_events(created_at);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_download_events_platform ON download_events(platform);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_download_events_user_id ON download_events(user_id);")
-            conn.commit()
 
     async def record_download(
         self,
@@ -82,7 +81,7 @@ class StatsService:
     ) -> None:
         """Record a single download event asynchronously."""
         def _sync_insert() -> None:
-            with sqlite3.connect(self.db_path) as conn:
+            with database_connection(self.db_path) as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     """
@@ -91,7 +90,6 @@ class StatsService:
                     """,
                     (user_id, platform, media_type, file_size, status)
                 )
-                conn.commit()
 
         try:
             await asyncio.to_thread(_sync_insert)
@@ -114,7 +112,7 @@ class StatsService:
                 period_title = "♾ Всё время"
                 where_time = "1=1"
 
-            with sqlite3.connect(self.db_path) as conn:
+            with database_connection(self.db_path) as conn:
                 cursor = conn.cursor()
 
                 # Total successful

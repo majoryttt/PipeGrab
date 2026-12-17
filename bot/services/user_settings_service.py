@@ -1,9 +1,9 @@
 import asyncio
 import logging
-import sqlite3
 from pathlib import Path
 
 from bot.config import settings
+from bot.services.database import database_connection
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +18,7 @@ class UserSettingsService:
     def _init_db(self) -> None:
         """Initialize SQLite user_settings table."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+        with database_connection(self.db_path) as conn:
             cursor = conn.cursor()
             cursor.execute("PRAGMA journal_mode=WAL;")
             cursor.execute("PRAGMA busy_timeout=5000;")
@@ -29,12 +29,11 @@ class UserSettingsService:
                     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
             """)
-            conn.commit()
 
     async def is_inline_no_caption(self, user_id: int) -> bool:
         """Return whether inline media captions are disabled for this user (default: True)."""
         def _sync_get() -> bool:
-            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+            with database_connection(self.db_path) as conn:
                 cursor = conn.cursor()
                 cursor.execute("PRAGMA busy_timeout=5000;")
                 cursor.execute(
@@ -57,7 +56,7 @@ class UserSettingsService:
         val = 1 if enabled else 0
 
         def _sync_set() -> bool:
-            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+            with database_connection(self.db_path) as conn:
                 cursor = conn.cursor()
                 cursor.execute("PRAGMA busy_timeout=5000;")
                 cursor.execute(
@@ -70,7 +69,6 @@ class UserSettingsService:
                     """,
                     (user_id, val),
                 )
-                conn.commit()
             return bool(val)
 
         try:
@@ -82,7 +80,7 @@ class UserSettingsService:
     async def toggle_inline_no_caption(self, user_id: int) -> bool:
         """Atomically toggle inline_no_caption for a user and return the new value."""
         def _sync_toggle() -> bool:
-            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+            with database_connection(self.db_path) as conn:
                 cursor = conn.cursor()
                 cursor.execute("PRAGMA busy_timeout=5000;")
                 cursor.execute(
@@ -102,7 +100,6 @@ class UserSettingsService:
                     """,
                     (user_id, new_val),
                 )
-                conn.commit()
                 return bool(new_val)
 
         try:

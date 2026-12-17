@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from bot.config import settings
+from bot.services.database import database_connection
 from bot.services.instagram import clean_instagram_url
 
 logger = logging.getLogger(__name__)
@@ -111,7 +112,7 @@ class CacheService:
     def _init_db(self) -> None:
         """Initialize SQLite cache table, migration, and indexes."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+        with database_connection(self.db_path) as conn:
             cursor = conn.cursor()
             cursor.execute("PRAGMA journal_mode=WAL;")
             cursor.execute("PRAGMA busy_timeout=5000;")
@@ -142,14 +143,13 @@ class CacheService:
 
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_media_cache_created_at ON media_cache(created_at);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_media_cache_url ON media_cache(url);")
-            conn.commit()
 
     async def get_cached(self, url: str, media_type: str | None = None) -> CachedMedia | None:
         """Retrieve cached media by URL and optional media_type."""
         u_hash = hash_url(url)
 
         def _sync_get() -> CachedMedia | None:
-            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+            with database_connection(self.db_path) as conn:
                 cursor = conn.cursor()
                 cursor.execute("PRAGMA busy_timeout=5000;")
                 if media_type:
@@ -221,7 +221,7 @@ class CacheService:
         norm_url = normalize_url(url)
 
         def _sync_save() -> None:
-            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+            with database_connection(self.db_path) as conn:
                 cursor = conn.cursor()
                 cursor.execute("PRAGMA busy_timeout=5000;")
                 cursor.execute(
@@ -248,7 +248,6 @@ class CacheService:
                         1 if has_spoiler else 0,
                     ),
                 )
-                conn.commit()
 
         try:
             await asyncio.to_thread(_sync_save)
@@ -259,7 +258,7 @@ class CacheService:
     async def cleanup_old(self, days: int = 60) -> int:
         """Delete media cache entries older than specified number of days."""
         def _sync_cleanup() -> int:
-            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+            with database_connection(self.db_path) as conn:
                 cursor = conn.cursor()
                 cursor.execute("PRAGMA busy_timeout=5000;")
                 cursor.execute(
@@ -267,7 +266,6 @@ class CacheService:
                     (f"-{days} days",),
                 )
                 deleted = cursor.rowcount
-                conn.commit()
                 return deleted
 
         try:

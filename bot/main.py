@@ -1,6 +1,12 @@
 import asyncio
 import logging
+import os
 import sys
+
+if __name__ == "__main__" and os.getenv("PIPEGRAB_DEFER_MODELS", "1") != "0":
+    from bot.aiogram_startup import prepare_aiogram
+
+    prepare_aiogram()
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
