@@ -26,6 +26,7 @@ from aiogram.types import (
 from bot.config import settings
 from bot.handlers.download import build_safe_caption, truncate_text
 from bot.services.cache_service import cache_service, hash_url
+from bot.services.delivery import video_upload
 from bot.services.downloader import (
     MediaInfo,
     MediaType,
@@ -563,7 +564,7 @@ async def process_inline_download(
                 if first_file.suffix.lower() in [".mp4", ".mov", ".mkv", ".webm"]:
                     dump_msg = await bot.send_video(
                         chat_id=dump_channel_id,
-                        video=FSInputFile(str(first_file)),
+                        video=video_upload(str(first_file)),
                         duration=media.duration,
                         width=media.width,
                         height=media.height,
@@ -603,7 +604,7 @@ async def process_inline_download(
                 thumb_file = FSInputFile(str(media.thumbnail_path)) if media.thumbnail_path and media.thumbnail_path.exists() else None
                 dump_msg = await bot.send_video(
                     chat_id=dump_channel_id,
-                    video=FSInputFile(str(media.file_path)),
+                    video=video_upload(str(media.file_path)),
                     duration=media.duration,
                     width=media.width,
                     height=media.height,

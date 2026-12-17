@@ -19,19 +19,28 @@ class QueueManager:
             return user_id not in self._active_users
 
     @asynccontextmanager
-    async def acquire(self, user_id: int):
+    async def reserve_user(self, user_id: int):
         async with self._lock:
             if user_id in self._active_users:
                 raise ValueError("User already has an active download task")
             self._active_users.add(user_id)
 
         try:
-            # Wait for global semaphore slot
-            async with self._semaphore:
-                yield
+            yield
         finally:
             async with self._lock:
                 self._active_users.discard(user_id)
+
+    @asynccontextmanager
+    async def download_slot(self):
+        queued = self._semaphore.locked()
+        async with self._semaphore:
+            yield queued
+
+    @asynccontextmanager
+    async def acquire(self, user_id: int):
+        async with self.reserve_user(user_id), self.download_slot():
+            yield
 
     async def cleanup_old_files(self, max_age_seconds: int = 1800):
         """

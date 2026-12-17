@@ -5,6 +5,7 @@ import re
 import time
 import uuid
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 from aiogram import Bot, F, Router, types
@@ -36,6 +37,7 @@ from bot.keyboards.inline import (
     get_playlist_kb,
 )
 from bot.services.cache_service import cache_service
+from bot.services.delivery import DeliveryTimer, video_upload
 from bot.services.downloader import (
     DownloadProgress,
     MediaInfo,
@@ -206,7 +208,7 @@ async def send_media_album_robust(
                 if fpath.suffix.lower() in [".mp4", ".mov", ".mkv"]:
                     await bot.send_video(
                         chat_id=chat_id,
-                        video=FSInputFile(str(fpath)),
+                        video=video_upload(str(fpath)),
                         caption=caption_text,
                         parse_mode=parse_mode,
                         has_spoiler=has_spoiler,
@@ -226,7 +228,7 @@ async def send_media_album_robust(
                 c = caption_text if idx == 0 else None
                 pm = parse_mode if idx == 0 else None
                 if fpath.suffix.lower() in [".mp4", ".mov", ".mkv"]:
-                    group.append(InputMediaVideo(media=FSInputFile(str(fpath)), caption=c, parse_mode=pm, has_spoiler=has_spoiler))
+                    group.append(InputMediaVideo(media=video_upload(str(fpath)), caption=c, parse_mode=pm, has_spoiler=has_spoiler))
                 else:
                     group.append(InputMediaPhoto(media=FSInputFile(str(fpath)), caption=c, parse_mode=pm, has_spoiler=has_spoiler))
 
@@ -804,6 +806,74 @@ async def run_download_task(
         logger.error("status_msg.bot is None in run_download_task")
         return
 
+    timer = DeliveryTimer()
+    status_task = None
+
+    async def try_cached() -> bool | None:
+        """True on delivery, False for a rejected file_id, None on miss."""
+        target_type = "audio" if audio_only else "video"
+        cached = await cache_service.get_cached(url, media_type=target_type)
+        if not cached and not audio_only:
+            cached = await cache_service.get_cached(url, media_type="photo")
+        if cached and cached.file_id:
+            timer.switch("send")
+            try:
+                c_cap = cached.caption or build_safe_caption(
+                    title=cached.title,
+                    url=url,
+                    platform_name=cached.platform,
+                    prefix="🎵" if target_type == "audio" else "🎬"
+                )
+                if cached.media_type == "audio":
+                    await bot.send_audio(
+                        chat_id=chat_id,
+                        audio=cached.file_id,
+                        title=truncate_text(cached.title, 100),
+                        duration=cached.duration,
+                        caption=c_cap,
+                        parse_mode="HTML"
+                    )
+                elif cached.media_type == "photo":
+                    await bot.send_photo(
+                        chat_id=chat_id,
+                        photo=cached.file_id,
+                        caption=c_cap,
+                        parse_mode="HTML",
+                        has_spoiler=getattr(cached, "has_spoiler", False),
+                    )
+                else:
+                    await bot.send_video(
+                        chat_id=chat_id,
+                        video=cached.file_id,
+                        duration=cached.duration,
+                        width=cached.width,
+                        height=cached.height,
+                        caption=c_cap,
+                        parse_mode="HTML",
+                        supports_streaming=True,
+                        has_spoiler=getattr(cached, "has_spoiler", False),
+                    )
+
+            except Exception as cache_err:
+                logger.debug(f"Cached delivery failed ({cache_err}), falling back to direct download")
+                return False
+
+            timer.delivered(cached.platform, cached.media_type, cached.file_size, cached=True)
+            cleanup_ids: list[int | None] = [status_msg.message_id]
+            if settings.delete_source_message and original_message_id:
+                cleanup_ids.append(original_message_id)
+            cleanup_messages_in_background(bot, chat_id, cleanup_ids)
+
+            await stats_service.record_download(
+                user_id=user_id,
+                platform=cached.platform,
+                media_type=cached.media_type,
+                file_size=cached.file_size,
+                status="success"
+            )
+            return True
+        return None
+
     try:
         # Background chat action loop to show native Telegram uploading indicator
         async def _action_loop():
@@ -817,72 +887,26 @@ async def run_download_task(
 
         action_task = asyncio.create_task(_action_loop())
 
-        async with queue_manager.acquire(user_id):
-            # Fast-path check: is media already in cache?
-            target_type = "audio" if audio_only else "video"
-            cached = await cache_service.get_cached(url, media_type=target_type)
-            if not cached and not audio_only:
-                cached = await cache_service.get_cached(url, media_type="photo")
-            if cached and cached.file_id:
-                try:
-                    c_cap = cached.caption or build_safe_caption(
-                        title=cached.title,
-                        url=url,
-                        platform_name=cached.platform,
-                        prefix="🎵" if target_type == "audio" else "🎬"
-                    )
-                    if cached.media_type == "audio":
-                        await bot.send_audio(
-                            chat_id=chat_id,
-                            audio=cached.file_id,
-                            title=truncate_text(cached.title, 100),
-                            duration=cached.duration,
-                            caption=c_cap,
-                            parse_mode="HTML"
-                        )
-                    elif cached.media_type == "photo":
-                        await bot.send_photo(
-                            chat_id=chat_id,
-                            photo=cached.file_id,
-                            caption=c_cap,
-                            parse_mode="HTML",
-                            has_spoiler=getattr(cached, "has_spoiler", False),
-                        )
-                    else:
-                        await bot.send_video(
-                            chat_id=chat_id,
-                            video=cached.file_id,
-                            duration=cached.duration,
-                            width=cached.width,
-                            height=cached.height,
-                            caption=c_cap,
-                            parse_mode="HTML",
-                            supports_streaming=True,
-                            has_spoiler=getattr(cached, "has_spoiler", False),
-                        )
+        async with queue_manager.reserve_user(user_id), AsyncExitStack() as stack:
+            hit = await try_cached()
+            if hit:
+                return
 
-                    cleanup_ids: list[int | None] = [status_msg.message_id]
-                    if settings.delete_source_message and original_message_id:
-                        cleanup_ids.append(original_message_id)
-                    cleanup_messages_in_background(bot, chat_id, cleanup_ids)
-
-                    await stats_service.record_download(
-                        user_id=user_id,
-                        platform=cached.platform,
-                        media_type=cached.media_type,
-                        file_size=cached.file_size,
-                        status="success"
-                    )
+            timer.switch("queue")
+            queued = await stack.enter_async_context(queue_manager.download_slot())
+            # Another request may have populated the cache while we waited.
+            if queued and hit is None:
+                timer.switch("cache")
+                if await try_cached():
                     return
-                except Exception as cache_err:
-                    logger.debug(f"Cached delivery failed ({cache_err}), falling back to direct download")
 
-            start_time = time.time()
+            timer.switch("download")
+            start_time = time.monotonic()
             last_edit_time = 0.0
 
             async def progress_hook(p: DownloadProgress):
                 nonlocal last_edit_time
-                now = time.time()
+                now = time.monotonic()
                 # Fast downloads (< 2.5s) don't need progress bar edits to minimize latency
                 if now - start_time < 2.5:
                     return
@@ -1010,7 +1034,10 @@ async def run_download_task(
                 )
                 return
 
-            await update_status_safely(status_msg, "📤 <i>Отправка файла в Telegram...</i>")
+            timer.switch("send")
+            status_task = asyncio.create_task(
+                update_status_safely(status_msg, "📤 <i>Отправка файла в Telegram...</i>")
+            )
 
             # Send media according to media_type
             try:
@@ -1088,7 +1115,7 @@ async def run_download_task(
                         thumb_file = FSInputFile(str(media.thumbnail_path)) if media.thumbnail_path and media.thumbnail_path.exists() else None
                         sent_msg = await bot.send_video(
                             chat_id=chat_id,
-                            video=FSInputFile(str(media.file_path)),
+                            video=video_upload(str(media.file_path)),
                             duration=media.duration,
                             width=media.width,
                             height=media.height,
@@ -1140,7 +1167,7 @@ async def run_download_task(
                         thumb_file = FSInputFile(str(media.thumbnail_path)) if media.thumbnail_path and media.thumbnail_path.exists() else None
                         sent_msg = await bot.send_video(
                             chat_id=chat_id,
-                            video=FSInputFile(str(media.file_path)),
+                            video=video_upload(str(media.file_path)),
                             duration=media.duration,
                             width=media.width,
                             height=media.height,
@@ -1150,6 +1177,7 @@ async def run_download_task(
                             has_spoiler=media.has_spoiler,
                         )
 
+                timer.delivered(platform_title, media.media_type.value, media.file_size, cached=False)
                 if sent_msg:
                     await _cache_delivered_media(
                         url=url,
@@ -1201,6 +1229,7 @@ async def run_download_task(
                     to_delete.append(original_message_id)
                 cleanup_messages_in_background(bot, chat_id, to_delete)
             except Exception as send_err:
+                status_task.cancel()
                 logger.error(f"Error sending media to chat {chat_id}: {send_err}")
                 p_val = media.platform.value if (media and hasattr(media.platform, "value")) else str(detect_platform(url).value)
                 await stats_service.record_download(
@@ -1229,6 +1258,8 @@ async def run_download_task(
         )
         await update_status_safely(status_msg, f"❌ Произошла непредвиденная ошибка: {e}")
     finally:
+        if status_task:
+            status_task.cancel()
         if action_task:
             action_task.cancel()
         # Guaranteed cleanup of all downloaded files
@@ -1311,7 +1342,7 @@ async def run_playlist_task(
                             thumb_file = FSInputFile(str(media.thumbnail_path)) if media.thumbnail_path and media.thumbnail_path.exists() else None
                             await bot.send_video(
                                 chat_id=chat_id,
-                                video=FSInputFile(str(media.file_path)),
+                                video=video_upload(str(media.file_path)),
                                 duration=media.duration,
                                 width=media.width,
                                 height=media.height,
@@ -1328,7 +1359,7 @@ async def run_playlist_task(
                             await bot.send_audio(chat_id=chat_id, audio=FSInputFile(str(media.file_path)), caption=plain_cap)
                         else:
                             thumb_file = FSInputFile(str(media.thumbnail_path)) if media.thumbnail_path and media.thumbnail_path.exists() else None
-                            await bot.send_video(chat_id=chat_id, video=FSInputFile(str(media.file_path)), thumbnail=thumb_file, caption=plain_cap, supports_streaming=True)
+                            await bot.send_video(chat_id=chat_id, video=video_upload(str(media.file_path)), thumbnail=thumb_file, caption=plain_cap, supports_streaming=True)
                     except Exception as e:
                         logger.error(f"Failed to send item {index}: {e}")
                         p_val = media.platform.value if hasattr(media.platform, "value") else str(media.platform)
